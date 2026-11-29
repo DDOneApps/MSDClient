@@ -316,13 +316,14 @@ document.addEventListener('submit', e => { e.preventDefault(); const f = e.targe
 document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b && ACT[b.dataset.a]) guard(ACT[b.dataset.a])(e, b.dataset); });
 /* ---------- Dateien als Text (experimentell) + Bilder im Chat ---------- */
 const ftLs = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch (e) { return d; } };
-Object.assign(S, { ftOn: ftLs('msd-ftt', '0') === '1', ftMb: +ftLs('msd-ftt-mb', F.DEF_MAX_MB) || F.DEF_MAX_MB, ftCp: +ftLs('msd-ftt-cp', F.DEF_PART_CP) || F.DEF_PART_CP, ft: new Map() });
+Object.assign(S, { ftOn: ftLs('msd-ftt', '0') === '1', ftMb: +ftLs('msd-ftt-mb', F.DEF_MAX_MB) || F.DEF_MAX_MB, ftCp: +ftLs('msd-ftt-cp', F.DEF_PART_CP) || F.DEF_PART_CP, ftMode: ftLs('msd-ftt-mode', 'auto'), ft: new Map() });
 const FT_MB = [1, 2, 5, 10, 20, 50, 100], FT_CP = [500, 1500, 5000, 20000, 50000, 100000, 200000, 500000, 1000000, 3000000];
 const ftCard = () => `<div class="card" style="background:var(--surface-container)"><h3>Dateien als Text (experimentell)</h3>${sw('ftOn', 'Dateien als Text senden', S.ftOn)}<p>Empfangen funktioniert immer – nur das Senden ist optional. Die Dateiteile liegen in einem unsichtbaren Hilfs-Chat; im Chat erscheint nur ein Verweis. Kompatibel mit der Android-App.</p>
 <div class="tf"><select id="ftMb">${FT_MB.map(v => `<option value="${v}"${v === S.ftMb ? ' selected' : ''}>${v} MB</option>`).join('')}</select><label>Maximale Dateigröße</label></div>
 <div class="tf"><select id="ftCp">${FT_CP.map(v => `<option value="${v}"${v === S.ftCp ? ' selected' : ''}>${v.toLocaleString('de-DE')} Zeichen (≈ ${Math.max(1, Math.round(v * 2.5 / 1024)).toLocaleString('de-DE')} KB)</option>`).join('')}</select><label>Zeichen pro Nachricht</label></div>
+<div class="tf"><select id="ftMode"><option value="auto"${S.ftMode === 'auto' ? ' selected' : ''}>Automatisch (Datensparmodus → wenig Daten)</option><option value="chars"${S.ftMode === 'chars' ? ' selected' : ''}>Wenig Zeichen (ca. +57 % Daten)</option><option value="bytes"${S.ftMode === 'bytes' ? ' selected' : ''}>Wenig Daten (ca. +26 %, mehr Zeichen)</option></select><label>Kodierung</label></div>
 <div class="grp"><button class="btn o" style="flex:1" data-a="fttest">Übertragung testen (im geöffneten Chat)</button></div></div>`;
-document.addEventListener('change', e => { if (e.target.id === 'ftMb') { S.ftMb = +e.target.value; try { localStorage.setItem('msd-ftt-mb', S.ftMb); } catch (x) { } } if (e.target.id === 'ftCp') { S.ftCp = +e.target.value; try { localStorage.setItem('msd-ftt-cp', S.ftCp); } catch (x) { } } });
+document.addEventListener('change', e => { if (e.target.id === 'ftMb') { S.ftMb = +e.target.value; try { localStorage.setItem('msd-ftt-mb', S.ftMb); } catch (x) { } } if (e.target.id === 'ftMode') { S.ftMode = e.target.value; try { localStorage.setItem('msd-ftt-mode', S.ftMode); } catch (x) { } } if (e.target.id === 'ftCp') { S.ftCp = +e.target.value; try { localStorage.setItem('msd-ftt-cp', S.ftCp); } catch (x) { } } });
 
 const kbs = n => n >= 1048576 ? (n / 1048576).toFixed(1).replace('.', ',') + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
 const IMG_RE = /\.(jpe?g|png|gif|webp|heic|avif|bmp)$/i, extOf = n => (String(n).split('.').pop() || '').toLowerCase();
@@ -391,7 +392,7 @@ function zoom(url, name, save, open) { const dg = document.createElement('dialog
 /* Senden */
 const ftSend = guard(async f => { if (!S.chat) return; const cid = S.chat.id, safe = f.name.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_') || 'datei';
   if (f.size > S.ftMb * 1048576) return toast(`Datei zu groß (Einstellung: höchstens ${S.ftMb} MB).`, 1);
-  const raw = new Uint8Array(await f.arrayBuffer()), pk = await F.pack(raw), data = raw; let parts; try { parts = F.encode(safe, pk.data, S.ftCp, null, pk.deflated); } catch (e) { return toast('Zu wenig Arbeitsspeicher für diese Datei.', 1); }
+  const raw = new Uint8Array(await f.arrayBuffer()), pk = await F.pack(raw), data = raw; let parts; try { const nc = navigator.connection, few = S.ftMode === 'bytes' || (S.ftMode === 'auto' && !!(nc && (nc.saveData || nc.type === 'cellular'))); parts = F.encode(safe, pk.data, S.ftCp, null, pk.deflated, few); } catch (e) { return toast('Zu wenig Arbeitsspeicher für diese Datei.', 1); }
   if (parts.length > F.MAX_PARTS) return toast(`Das wären ${parts.length} Nachrichten – erlaubt sind ${F.MAX_PARTS}. Erhöhe „Zeichen pro Nachricht“ im Profil.`, 1);
   if (!confirm(`„${safe}“ (${kbs(f.size)}) als Text senden?\n\n${parts.length} Nachrichten${pk.deflated ? ` (komprimiert auf ${kbs(pk.data.length)})` : ''}, die in einem unsichtbaren Hilfs-Chat liegen; im Chat erscheint nur ein Verweis. Nutzer der Original-App sehen den Hilfs-Chat und unlesbaren Text.\nExperimentell.`)) return;
   let target; try { target = await ensureShadow(S.chat); } catch (e) { target = cid; toast('Hilfs-Chat nicht möglich – sende im selben Chat.', 1); await sleep(1200); }

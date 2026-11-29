@@ -15,4 +15,7 @@ const txt = new TextEncoder().encode('Lorem ipsum dolor sit amet. '.repeat(2000)
 const back = await F.unpack(F.assemble(F.encode('t.txt', pk.data, 1500, null, true).map(F.parsePart))); assert.deepEqual(back.data, txt);
 const rnd = new Uint8Array(5000); crypto.getRandomValues(rnd); assert.equal((await F.pack(rnd)).deflated, false);
 assert.equal((await F.unpack({ state: 'done', deflated: true, data: new Uint8Array([1, 2, 3]) })).state, 'broken');
+assert.equal(F.encode('hallo.txt', new TextEncoder().encode('Hello'), 1500, 'abc123', false, true)[0], '⟦MSDF:abc123.1.1.a⟧!!!!%e?Grbb^ig!5@j.,ZMA8iA2(H)⟦/MSDF⟧');
+for (const n of [0, 1, 2, 3, 9, 10, 100, 3749, 20000, 70000]) { const d = new Uint8Array(n); crypto.getRandomValues(d.subarray(0, Math.min(n, 65536))); if (n > 5) d.fill(255, 2, Math.min(n, 40)); const ps = F.encode('ä.bin', d, 100, null, false, true).map(F.parsePart).reverse(); assert(ps.every(p => p.ascii && p.payload.length % 3 === 0)); const r = F.assemble(ps); assert.equal(r.state, 'done'); assert.deepEqual(r.data, d); }
+assert.equal(F.assemble([F.parsePart('⟦MSDF:abc123.1.1.a⟧!!!!%e?Grbb^ig!5"j.,ZMA8iA2(H)⟦/MSDF⟧')]).state, 'broken'); assert.equal(F.parsePart('⟦MSDF:a.1.1.x⟧!⟦/MSDF⟧'), null);
 console.log('ok');
