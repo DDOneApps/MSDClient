@@ -7,10 +7,17 @@ let T; export const crc32 = (b, from = 0, to = b.length) => { if (!T) { T = new 
 const cpStr = (a, from, to) => { let s = ''; for (let i = from; i < to; i += 8192) s += String.fromCodePoint.apply(null, a.subarray(i, Math.min(to, i + 8192))); return s; };
 
 export const estimateParts = (dataBytes, nameBytes, partCp) => Math.max(1, Math.ceil(((9 + Math.min(nameBytes, 200) + dataBytes) * 8 + 19) / 20 / Math.max(1, partCp)));
-export function encode(name, data, partCp = DEF_PART_CP, id = null) {
+/* v2: Namenslängen-Byte 0xFE, dann Flags (Bit 0 = Deflate roh), Namenslänge, Name, gespeicherte Daten. Nur wenn es sich lohnt – sonst bleibt es das alte v1-Format. */
+const V2 = 0xFE, FLAG_DEFLATE = 1, MAX_INFLATED = 512 * 1024 * 1024;
+const pipe = async (bytes, stream, limit = Infinity) => { const r = new Blob([bytes]).stream().pipeThrough(stream).getReader(), out = []; let n = 0; for (;;) { const { done, value } = await r.read(); if (done) break; n += value.length; if (n > limit) { r.cancel(); throw new Error('zu groß'); } out.push(value); } const res = new Uint8Array(n); let o = 0; for (const c of out) { res.set(c, o); o += c.length; } return res; };
+/** Rohdaten → { data, deflated }; komprimiert nur, wenn mindestens 3 % (und 16 Byte) gespart werden. Ohne CompressionStream bleibt es unkomprimiert. */
+export async function pack(data) { if (data.length < 64 || typeof CompressionStream === 'undefined') return { data, deflated: false }; try { const z = await pipe(data, new CompressionStream('deflate-raw')); if (z.length < data.length * 0.97 && z.length <= data.length - 16) return { data: z, deflated: true }; } catch (e) { } return { data, deflated: false }; }
+/** Ergebnis von assemble() fertigstellen (entpackt bei Bedarf). */
+export async function unpack(r) { if (r.state !== 'done' || !r.deflated) return r; try { return { ...r, data: await pipe(r.data, new DecompressionStream('deflate-raw'), MAX_INFLATED), deflated: false }; } catch (e) { return { state: 'broken' }; } }
+export function encode(name, data, partCp = DEF_PART_CP, id = null, deflated = false) {
   let nb = new TextEncoder().encode(name); if (nb.length > 200) nb = nb.slice(0, 200);
-  const all = new Uint8Array(9 + nb.length + data.length), dv = new DataView(all.buffer);
-  dv.setUint32(0, data.length); all[4] = nb.length; all.set(nb, 5); all.set(data, 5 + nb.length); dv.setUint32(all.length - 4, crc32(all, 0, all.length - 4));
+  const h = deflated ? 7 : 5, all = new Uint8Array(h + 4 + nb.length + data.length), dv = new DataView(all.buffer);
+  dv.setUint32(0, data.length); if (deflated) { all[4] = V2; all[5] = FLAG_DEFLATE; all[6] = nb.length; } else all[4] = nb.length; all.set(nb, h); all.set(data, h + nb.length); dv.setUint32(all.length - 4, crc32(all, 0, all.length - 4));
   const cps = new Uint32Array(Math.ceil(all.length * 8 / 20)); let n = 0, buf = 0, bits = 0;
   for (let i = 0; i < all.length; i++) { buf = (buf << 8) | all[i]; bits += 8; while (bits >= 20) { cps[n++] = toCp((buf >>> (bits - 20)) & 0xFFFFF); bits -= 20; buf &= (1 << bits) - 1; } }
   if (bits > 0) cps[n++] = toCp((buf << (20 - bits)) & 0xFFFFF);
@@ -33,9 +40,10 @@ export function assemble(parts) {
   for (let i = 1; i <= total; i++) { const p = by.get(i); if (!p) return { state: 'broken' };
     for (const ch of p.payload) { const v = fromCp(ch.codePointAt(0)); if (v < 0) return { state: 'broken' }; buf = (buf << 20) | v; bits += 20; while (bits >= 8) { out[o++] = (buf >>> (bits - 8)) & 0xFF; bits -= 8; buf &= (1 << bits) - 1; } } }
   if (o < 9) return { state: 'broken' };
-  const dv = new DataView(out.buffer), len = dv.getUint32(0), nl = out[4], end = 5 + nl + len;
-  if (end + 4 > o || crc32(out, 0, end) !== dv.getUint32(end)) return { state: 'broken' };
-  return { state: 'done', name: new TextDecoder().decode(out.subarray(5, 5 + nl)), data: out.slice(5 + nl, end) };
+  const dv = new DataView(out.buffer), len = dv.getUint32(0), v2 = out[4] === V2; if (v2 && o < 12) return { state: 'broken' };
+  const flags = v2 ? out[5] : 0, nl = v2 ? out[6] : out[4], hdr = (v2 ? 7 : 5) + nl, end = hdr + len;
+  if (nl > 200 || end + 4 > o || crc32(out, 0, end) !== dv.getUint32(end)) return { state: 'broken' };
+  return { state: 'done', name: new TextDecoder().decode(out.subarray(hdr - nl, hdr)), data: out.slice(hdr, end), deflated: !!(flags & FLAG_DEFLATE) };
 }
 export const shadowName = id => SHADOW_PREFIX + String(id).toLowerCase() + HEAD_END;
 export const shadowMainId = name => { const t = String(name ?? '').trim(); return t.startsWith(SHADOW_PREFIX) && t.endsWith(HEAD_END) ? t.slice(SHADOW_PREFIX.length, -1).toLowerCase() || null : null; };
