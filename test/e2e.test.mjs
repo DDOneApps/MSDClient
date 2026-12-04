@@ -16,4 +16,13 @@ const k = E.parseKey(E.keyMsg(A.pub, true)); assert(k.flag && E.b64u(k.pub) === 
 const x = await E.encrypt(A, B.pub, 'c1', 'x'.repeat(5000)); assert.equal((await E.decrypt(B, new Map([[fa, A.pub]]), 'c1', x)).length, 5000); assert(E.isMsg(x) && !E.isMsg('hallo'));
 const imp = await E.importBackup(V.bk, 'geheim'); assert.equal(await E.fp(imp.pub), fa); await assert.rejects(E.importBackup(V.bk, 'falsch'));
 assert.equal(await E.decrypt(B, new Map([[fa, A.pub]]), 'ab12-cd', await E.encrypt(imp, B.pub, 'ab12-cd', 'aus Backup')), 'aus Backup');
+// Neue Identität: gespeicherter Schlüssel ist NICHT exportierbar, das einmalige Geheimnis erlaubt ein Backup, das sich wieder einspielen lässt
+const g = await E.newIdentityWithSecret(); await assert.rejects(crypto.subtle.exportKey('pkcs8', g.id.priv)); assert.equal(g.id.priv.extractable, false);
+const ex = await E.backupFor(g.secret, g.id.pub, 'pw12345678'); assert(ex.startsWith('MSDFKEY1.'));
+const re = await E.importBackup(ex, 'pw12345678'); assert.equal(await E.fp(re.pub), await E.fp(g.id.pub)); assert.equal(re.priv.extractable, false); await assert.rejects(E.importBackup(ex, 'falsch'));
+assert.equal(await E.decrypt(re, new Map([[fb, B.pub]]), 'c2', await E.encrypt(g.id, B.pub, 'c2', 'roundtrip')), 'roundtrip');
+assert.equal((await E.newIdentity()).priv.extractable, false); await assert.rejects(crypto.subtle.exportKey('pkcs8', imp.priv));
+// lockIdentity: extractable → nicht exportierbar, gleicher Schlüssel
+const ek = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']), epub = new Uint8Array(await crypto.subtle.exportKey('raw', ek.publicKey)), lk = await E.lockIdentity({ priv: ek.privateKey, pub: epub });
+assert.equal(lk.priv.extractable, false); assert.equal(await E.decrypt(lk, new Map([[fb, B.pub]]), 'c3', await E.encrypt({ priv: ek.privateKey, pub: epub }, B.pub, 'c3', 'lock')), 'lock');
 console.log('e2e ok');
