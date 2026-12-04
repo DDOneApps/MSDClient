@@ -37,6 +37,19 @@ offset  size  field
 ```
 Call this byte string `all`.
 
+### 3a. Container v2 (optional Deflate compression, added Nov 2026)
+If compressing the data saves ≥ 3 % **and** ≥ 16 bytes, a sender uses v2; otherwise it MUST write the v1 layout above (so old clients keep working for incompressible files).
+```
+0   4   storedLen   uint32 = length of the STORED (compressed) data
+4   1   0xFE        marker (v1 nameLen is ≤ 200, so 0xFE is unambiguous)
+5   1   flags       bit 0 = data is raw Deflate (RFC 1951, no zlib/gzip header; JS CompressionStream('deflate-raw'), Java Deflater(level, nowrap=true), Python zlib wbits=-15)
+6   1   nameLen
+7   n   name        UTF-8
+7+n storedLen  data (compressed if flag bit 0)
+…   4   crc32       over ALL preceding bytes (of the stored form)
+```
+Receivers: if byte 4 is `0xFE` parse v2, else v1; after CRC check inflate if flag bit 0 (reject if the output exceeds 512 MB → "broken"). Clients that do not know v2 read the 0xFE as a name length and report the file as corrupt (checksum/length mismatch) — acceptable, no garbage file is produced. Unknown flag bits: ignore. Compression is skipped for data < 64 bytes.
+
 ## 4. Text encoding: 20 bits per code point
 1. Read `all` as a bit stream (MSB first). Cut it into **20-bit groups** `v` (0 … 1 048 575). The last group is **zero-padded on the right**. (Padding bits are ignored when decoding because `dataLen` defines the end.)
 2. Map each group to a Unicode code point, **skipping the surrogate hole** U+D800–U+DFFF (not representable in UTF-8/JSON):
@@ -47,6 +60,17 @@ Call this byte string `all`.
 Efficiency: 20 bit / code point = 2.5 file bytes per character (Base64: 0.75). In UTF-8 a character is mostly 4 bytes, so the wire size is larger than Base64's; the benefit is in *characters per message*.
 
 String handling warning (JS/Java): code points above U+FFFF are **surrogate pairs** in UTF-16 strings. Iterate by code point (`for (const ch of s)`, `codePointAt`, `String.fromCodePoint`), never by `.length`/`charAt`. `partCp` counts **code points**, not UTF-16 units. Build large strings in slices (`String.fromCodePoint(...arr)` overflows the stack for >~100k args).
+
+### 4a. Alternative encoding "few bytes" (ASCII mode, added Nov 2026)
+Two sender-selectable encodings of the same container bytes (section 3); the **receiver detects the mode from the part header** (section 5, 4th field `a`) and must support both.
+| Mode | Header | Bits per char | UTF-8 size vs. file | Use |
+|---|---|---|---|---|
+| **chars** (default) | `⟦MSDF:id.i.N⟧` | 20 | about +57 % | fewest characters per file |
+| **bytes** | `⟦MSDF:id.i.N.a⟧` | 6.33 | about +26 % | metered network / data saver |
+
+*Alphabet* (87 chars, ascending code point): ASCII 0x21-0x7E **without** `"` `&` `'` `+` `<` `>` `\` (JSON/HTML-escape-prone). Index = position in that list.
+*Packing*: bit stream (MSB first) cut into **19-bit** groups (last zero-padded); each group `v` becomes **3 chars**: `A[v/87^2] A[(v/87)%87] A[v%87]`. Decoding: chars in triples, `v = a*87^2 + b*87 + c`; `v >= 2^19`, a char outside the alphabet or a payload length not divisible by 3 means **broken**. Part sizes (`partCp`) are rounded down to a multiple of 3 (min 3) when sending.
+*Compression* (3a) applies to both modes. Clients choose the mode with a setting `textMode`: `auto` (default: *bytes* if the OS reports data saver or a metered network - Android `isActiveNetworkMetered` / Data Saver, web `navigator.connection.saveData` / `type==='cellular'` - else *chars*), `chars`, `bytes`. A header with `.a` is unknown to old clients, which ignore the part as normal text.
 
 ## 5. Part messages
 The code point stream is split into chunks of at most `partCp` code points (at least one chunk, even for empty payload). Chunk *i* (1-based) of *N* becomes one chat message:
@@ -109,10 +133,12 @@ Deletion works only for messages the user is allowed to delete (own messages / c
 | Key | UI | Default | Notes |
 |---|---|---|---|
 | `textFiles` | switch "Dateien als Text senden" | `false` | only controls **sending**; receiving is always active |
+| `textMode` | Automatisch / Wenig Zeichen / Wenig Daten | `auto` | section 4a |
 | `textMaxMb` | slider 1, 2, 5, 10, 20, 50, 100 MB | 20 | largest file the user may send |
 | `textPartCp` | slider 500, 1500, 5000, 20000, 50000, 100000, 200000, 500000, 1 000 000, 3 000 000 | 1500 | code points per part message; show "≈ partCp·2.5/1024 KB per message" |
 
 **Transmission test tool** (Settings → Experimental → "Übertragung testen"): user picks a chat they can post in; two tests that send real messages and **delete them again**, warning that members may get notifications:
+* *Full character test* ("Alle Zeichen"): send `"A" + chunk + "Z"` for all code points U+0000–U+10FFFF except surrogates in chunks of 20 000; compare read-back; on mismatch bisect (halve) to the exact changed code points (cap ≈ 700 messages), report the changed ranges or "all 1 112 064 unchanged". Delete every probe message afterwards.
 * *Character test*: for each class send `"A" + sample + "Z"` (plus `" x "` for edge spaces), read back via `Items`, compare, report ✓ unchanged / ✗ changed (show hex of what came back) / rejected (error text).
 * *Length test*: messages `⟦MSDF:test.1.1⟧ + random 20-bit payload (n code points) + ⟦/MSDF⟧`; start at 1500, **double** until it fails or reaches 3.2 M, then bisect between last OK and first failure until the gap < max(50, lo/40). A probe = send → wait 400 ms → read back via `Items?page=1&pagesize=15` → compare content equal → delete. Report the limit (or "≥ n, no limit found") and offer "adopt 90 % (max 200 000) as `textPartCp`".
 
@@ -133,7 +159,11 @@ Constants: `id = "abc123"`.
 
 **V4** — `shadowName("AB12-CD")` = `⟦MSDF-CH:ab12-cd⟧`; `shadowMainId("⟦MSDF-CH:ab12-cd⟧")` = `ab12-cd`; `shadowMainId("Klasse 10c")` = null.
 
-**V5** — corruption: flip any single payload code point (e.g. replace the first by `x`, or by a surrogate/U+110000) → state **broken**; drop a part → **missing**.
+**V6** — v2 decode: code points (hex) `0 16fe 1057 23674 78f4f 350cd ca49d 75908 504d2 95954 f098e 59472 68a0 308de 4baf8 20800` as the payload of a single part (id `v3`, 1 of 1) must assemble to name `r.txt`, data = `"Hello, Welt! "` repeated 50 times (650 bytes; stored 22 bytes deflated). Compressed bytes differ between Deflate implementations, so only **decoding** is a test vector; encoders just need to produce valid raw Deflate.
+
+**V7** - few-bytes mode: `encode("hallo.txt", "Hello", partCp=1500, id="abc123", fewBytes)` = `⟦MSDF:abc123.1.1.a⟧!!!!%e?Grbb^ig!5@j.,ZMA8iA2(H)⟦/MSDF⟧`. The same part with `"` instead of `@` must be **broken**.
+
+**V5** - corruption: flip any single payload code point (e.g. replace the first by `x`, or by a surrogate/U+110000) → state **broken**; drop a part → **missing**.
 
 Round-trip property test: random bytes of sizes 0,1,2,3,4,5,9,10,11,100,3749,3750,3751,20000 (and all 256 byte values, and runs of 0xFF — they hit the surrogate gap mapping) must encode → shuffle parts → assemble → identical bytes and name.
 
