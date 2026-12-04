@@ -57,7 +57,7 @@ A fresh install / reset (§7) clears all chat states; a peer then sees a changed
 Receiving encrypted messages never depends on state – decryption only needs the keyring.
 
 ## 5. Local storage
-* **Identity** (long-term key pair), per user & device: Android – PKCS#8 encrypted with a non-exportable **Android-Keystore AES-GCM key** (`msd_e2e_wrap`), public key in clear (SharedPreferences, backup disabled). Web – the private key as a **non-extractable `CryptoKey`** in IndexedDB (`e2:id:<userId>`), public key raw next to it.
+* **Identity** (long-term key pair), per user & device: Android – PKCS#8 encrypted with a non-exportable **Android-Keystore AES-GCM key** (`msd_e2e_wrap`), public key in clear (SharedPreferences, backup disabled). Web – the private key as a **non-extractable `CryptoKey`** in IndexedDB (`e2:id:<userId>`), public key raw next to it. A web key is generated extractable only for the moment of creation; the PKCS#8 bytes are used once for the optional backup offer (§7), then wiped, and the stored key is re-imported as non-extractable. Extractable keys found in storage (MSDClient 1.1.0) are locked on load.
 * **Per chat state** (`want, pw/peerWants, cur, keys, ver, seen`) – only public keys and flags: Android SharedPreferences JSON, web IndexedDB (`e2:chats:<userId>`).
 * **No plaintext is stored** (not needed, see §1). Losing the private key (app data cleared, browser storage wiped, identity reset) makes older messages permanently unreadable.
 
@@ -65,7 +65,7 @@ Receiving encrypted messages never depends on state – decryption only needs th
 A chat-detail dialog shows the safety number (§2) and a "verified" toggle, the own key id, the limits of §1 and the enable/disable switch; a banner explains pending / waiting states ("waiting for …, messages are sent unencrypted meanwhile"). Encrypted messages get a 🔒 marker next to the time, undecryptable ones ⚠.
 
 ## 7. Own devices / backup
-Every client install has its own key pair. A person using two clients (e.g. app + web) must share **one** identity, otherwise the peer encrypts to whichever key was announced last. Therefore: **backup** (Android app only; web keys are non-extractable): `MSDFKEY1.<salt16>.<nonce12>.<ct>` (base64url parts), `ct = AES-256-GCM(key = PBKDF2-HMAC-SHA256(password, salt, 200 000 iterations, 32 B), nonce, plaintext = len(pub)(1 byte) ‖ pub ‖ PKCS#8)`. Import replaces the identity and clears all chat states. After importing, both devices announce the same key. *Reset identity* creates a fresh pair.
+Every client install has its own key pair. A person using two clients (e.g. app + web) must share **one** identity, otherwise the peer encrypts to whichever key was announced last. Therefore: **backup** (Android app; web client only **at key creation**, as the stored web key is non-extractable – password min. 8 characters): `MSDFKEY1.<salt16>.<nonce12>.<ct>` (base64url parts), `ct = AES-256-GCM(key = PBKDF2-HMAC-SHA256(password, salt, 200 000 iterations, 32 B), nonce, plaintext = len(pub)(1 byte) ‖ pub ‖ PKCS#8)`. Import replaces the identity and clears all chat states. After importing, both devices announce the same key. *Reset identity* creates a fresh pair.
 
 ## 8. Edge cases
 * Messages from before the switch stay plaintext; messages after the switch are encrypted; after disabling, new messages are plaintext again but all old ciphertexts remain decryptable.
