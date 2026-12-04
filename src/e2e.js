@@ -9,7 +9,12 @@ const cat = (...a) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length
 export const fp = async pubRaw => b64u(new Uint8Array(await subtle.digest('SHA-256', pubRaw)).subarray(0, 6));
 /** Sicherheitsnummer für beide Schlüssel (Reihenfolge egal): 6 Gruppen à 4 Hex-Zeichen */
 export const safety = async (a, b) => { const [x, y] = [b64u(a), b64u(b)].sort().map(unb64u); const d = new Uint8Array(await subtle.digest('SHA-256', cat(x, y))); return Array.from(d.subarray(0, 12), v => v.toString(16).padStart(2, '0')).join('').toUpperCase().match(/.{4}/g).join(' '); };
-export const newIdentity = async () => { const k = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']); return { priv: k.privateKey, pub: new Uint8Array(await subtle.exportKey('raw', k.publicKey)) }; };
+/** Erzeugt eine Identität. Der gespeicherte Schlüssel (id.priv) ist NICHT exportierbar. Nur beim Erzeugen entsteht einmalig das PKCS8-Geheimnis (secret), aus dem ein Backup erstellt werden kann – es darf nie gespeichert werden und ist nach dem Backup-Angebot mit .fill(0) zu löschen. */
+export const newIdentityWithSecret = async () => { const k = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']), secret = new Uint8Array(await subtle.exportKey('pkcs8', k.privateKey)), pub = new Uint8Array(await subtle.exportKey('raw', k.publicKey));
+  return { id: await importIdentity(secret, pub), secret }; };
+export const newIdentity = async () => (await newIdentityWithSecret()).id;
+/** Macht eine (z. B. versehentlich exportierbar gespeicherte) Identität nicht exportierbar */
+export const lockIdentity = async id => { if (!id.priv.extractable) return id; const pk = new Uint8Array(await subtle.exportKey('pkcs8', id.priv)); try { return await importIdentity(pk, id.pub); } finally { pk.fill(0); } };
 export const importIdentity = async (pkcs8, pub) => ({ priv: await subtle.importKey('pkcs8', pkcs8, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']), pub });
 const aesKey = async (me, peerPub, salt, chatId) => { const p = await subtle.importKey('raw', peerPub, { name: 'ECDH', namedCurve: 'P-256' }, false, []), z = await subtle.deriveBits({ name: 'ECDH', public: p }, me.priv, 256), h = await subtle.importKey('raw', z, 'HKDF', false, ['deriveKey']);
   return subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt, info: enc.encode(`${VER}|${String(chatId).toLowerCase()}`) }, h, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']); };
@@ -34,3 +39,4 @@ export async function importBackup(text, pass) { const [tag, s, n, c] = String(t
   let p; try { p = new Uint8Array(await subtle.decrypt({ name: 'AES-GCM', iv: unb64u(n) }, k, unb64u(c))); } catch (e) { throw new Error('Passwort falsch oder Backup beschädigt'); } const pubLen = p[0]; return importIdentity(p.subarray(1 + pubLen), p.subarray(1, 1 + pubLen)); }
 export async function backupFor(pkcs8, pub, pass, salt = crypto.getRandomValues(new Uint8Array(16)), nonce = crypto.getRandomValues(new Uint8Array(12))) { const k = await subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 200000 }, await subtle.importKey('raw', enc.encode(pass), 'PBKDF2', false, ['deriveKey']), { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
   return `MSDFKEY1.${b64u(salt)}.${b64u(nonce)}.${b64u(new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv: nonce }, k, cat(Uint8Array.of(pub.length), pub, pkcs8))))}`; }
+
